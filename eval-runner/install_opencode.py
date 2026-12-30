@@ -3,7 +3,7 @@
 import hashlib
 import io
 import os
-import shutil
+import platform
 import tarfile
 import urllib.request
 
@@ -12,9 +12,24 @@ PACKAGES = {
     "arm64": ("opencode-linux-arm64", os.environ["OPENCODE_ARM64_SHA1"]),
 }
 
+MACHINE_TO_ARCH = {
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+}
+
+
+def detect_target_arch() -> str:
+    machine = platform.machine().strip().lower()
+    if machine:
+        return MACHINE_TO_ARCH.get(machine, machine)
+    env_arch = (os.environ.get("TARGETARCH") or "").strip().lower()
+    return MACHINE_TO_ARCH.get(env_arch, env_arch or "amd64")
+
 
 def main() -> None:
-    arch = os.environ.get("TARGETARCH", "amd64")
+    arch = detect_target_arch()
     version = os.environ["OPENCODE_VERSION"]
     dest = "/usr/local/bin/opencode"
 

@@ -271,15 +271,15 @@ public class DockerOpenCodeEvalRunner implements EvalRunner, AutoCloseable {
                     + shortContainerId(state.containerId));
         }
         try {
+            Future<?> future = state.workerFuture.get();
+            if (future != null) {
+                future.cancel(true);
+            }
             Process proc = state.startProcess.get();
             if (proc != null) {
                 proc.destroyForcibly();
             }
             forceRemoveContainer(state.containerId);
-            Future<?> future = state.workerFuture.get();
-            if (future != null) {
-                future.cancel(true);
-            }
             stageExtractor.cleanupStageDirectory(state.stageRootDir);
             flushLogToStorage("eval/tasks/" + taskId + "/run.log", state);
         } catch (RuntimeException cleanupException) {
@@ -367,8 +367,9 @@ public class DockerOpenCodeEvalRunner implements EvalRunner, AutoCloseable {
             return false;
         }
         String bin = (dockerBinary == null || dockerBinary.isBlank()) ? "docker" : dockerBinary.trim();
+        String target = containerId.trim();
         try {
-            Process proc = new ProcessBuilder(bin, "rm", "-f", containerId.trim())
+            Process proc = new ProcessBuilder(bin, "rm", "-f", target)
                     .redirectErrorStream(true)
                     .start();
             proc.getInputStream().transferTo(OutputStream.nullOutputStream());
@@ -376,7 +377,9 @@ public class DockerOpenCodeEvalRunner implements EvalRunner, AutoCloseable {
                 proc.destroyForcibly();
                 return false;
             }
-            return proc.exitValue() == 0;
+            boolean removed = proc.exitValue() == 0;
+            awaitContainerRemoved(bin, target, 5_000L);
+            return removed;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return false;
@@ -384,6 +387,26 @@ public class DockerOpenCodeEvalRunner implements EvalRunner, AutoCloseable {
             log.debug("Docker container cleanup ignored for {}: {}",
                     shortContainerId(containerId), exception.getMessage());
             return false;
+        }
+    }
+
+    private static void awaitContainerRemoved(String dockerBinary,
+                                              String containerId,
+                                              long timeoutMs) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(100L, timeoutMs));
+        while (System.nanoTime() < deadline) {
+            try {
+                Process inspect = new ProcessBuilder(dockerBinary, "inspect", "--format", "{{.Id}}", containerId)
+                        .redirectErrorStream(true)
+                        .start();
+                inspect.getInputStream().transferTo(OutputStream.nullOutputStream());
+                if (inspect.waitFor(5, TimeUnit.SECONDS) && inspect.exitValue() != 0) {
+                    return;
+                }
+            } catch (IOException exception) {
+                return;
+            }
+            Thread.sleep(50L);
         }
     }
 

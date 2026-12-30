@@ -47,6 +47,7 @@ jobs:
           test "$(docker image inspect skillhub-eval-runner:riscv64-ci --format '{{.Architecture}}')" = riscv64
           docker run --rm --platform linux/riscv64 --entrypoint /usr/local/bin/opencode skillhub-eval-runner:riscv64-ci --version
           docker run --rm --platform linux/riscv64 --entrypoint rg skillhub-eval-runner:riscv64-ci --version
+          docker run --rm --platform linux/riscv64 --entrypoint python3 skillhub-eval-runner:riscv64-ci -c "import platform, pathlib, opencode_riscv64_shim as s; assert platform.machine() == 'riscv64'; st, _ = s.execute_tool(pathlib.Path('/tmp/case-0'), 'write', {'filePath': '../case-0-evil/x', 'content': 'bad'}); assert st == 'error'; print('RISC-V64 container verified:', platform.machine())"
 
   eval-full-regression:
     name: Full Eval Regression (Real Docker OpenCode Sandbox + PG16 + Web)
