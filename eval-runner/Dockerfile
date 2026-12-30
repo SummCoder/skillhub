@@ -1,4 +1,4 @@
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-trixie
 
 ARG TARGETARCH=amd64
 ARG OPENCODE_VERSION=1.19.6

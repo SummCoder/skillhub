@@ -77,9 +77,9 @@ Web 评测面板 / OpenAPI (/api/v1/eval/*, /api/web/eval/*)
 真实 Agent 运行时（`OpenCode 1.19.6`）在独立的 Docker 沙箱容器内加载目标版本的完整技能包并执行评测用例。`DockerOpenCodeEvalRunner` 强制施加五维隔离边界：
 
 1. **网络隔离与零密钥泄露**：容器以 `--network none` 运行，容器内不存在外网网卡、也**不注入任何真实模型 API Key**。容器内 `eval_harness.py` 在 `127.0.0.1` 随机端口启动带一次性随机 Bearer Token 的本地回环代理，仅将白名单字段（`messages`、`tools`、`tool_choice`、`temperature`）通过容器 `stdin/stdout` JSON 帧协议转发给宿主机侧 `EvalAgentLlmGateway`；宿主机侧强制覆盖 `model` 与 `stream=false`、施加单任务最大调用次数预算（默认 `64` 次）与响应体积上限（默认 `8 MiB`）后再代为请求上游模型。
-2. **文件系统隔离**：`--read-only` 只读根文件系统；宿主机暂存的技能包与 `task.json` 以 `:ro` 只读卷挂载至 `/eval/input`；仅 `/workspace` 与 `/tmp` 为显式限制容量的内存 `tmpfs`（`rw,nosuid,nodev,uid=10001,gid=10001,mode=0700`）。宿主机侧 `SkillStageExtractor` 执行暂存根目录 `fsuid` 属主核验、逐段路径规范化与 `LinkOption.NOFOLLOW_LINKS` 符号链接拦截，阻断路径穿越与本地符号链接提权。
+2. **文件系统隔离**：`--read-only` 只读根文件系统；宿主机暂存的技能包、冻结评测集快照与 `task.json` 以 `:ro` 只读卷挂载至 `/eval-input`；仅 `/workspace` 与 `/tmp` 为显式限制容量的内存 `tmpfs`（`rw,nosuid,nodev,uid=10001,gid=10001,mode=0700`）。宿主机侧 `SkillStageExtractor` 执行暂存根目录 `fsuid` 属主核验、逐段路径规范化与 `LinkOption.NOFOLLOW_LINKS` 符号链接拦截，阻断路径穿越与本地符号链接提权。
 3. **进程与权限隔离**：`--init` 回收子进程防止僵尸进程耗尽 PID 配额、`--pids-limit 64`、`--cap-drop ALL`、`--security-opt no-new-privileges`、非特权用户 `--user 10001:10001`。
-4. **计算与内存资源限制**：`--cpus`（默认 `1.0`）、`--memory`（默认 `768m`）与 `--memory-swap`（默认与 `--memory` 相等以禁用 Swap），所有容量与核数令牌均经严格白名单正则校验后才传入 `ProcessBuilder`。
+4. **计算与内存资源限制**：`--cpus`（默认 `1.0`）、`--memory`（默认 `512m`）与 `--memory-swap`（默认与 `--memory` 相等以禁用 Swap），所有容量与核数令牌均经严格白名单正则校验后才传入 `ProcessBuilder`。
 5. **双重超时与强制清理**：容器内按 `perCaseTimeoutSeconds` 控制单条用例执行时长；宿主机编排器在任务入队时即启动超时看门狗，超时、取消、异常退出或应用关闭时均执行 `docker rm -f` 与暂存目录递归清理。
 
 ## 4. 构建沙箱镜像（支持多架构与 RISC-V64）
@@ -95,30 +95,31 @@ docker build -t skillhub-eval-runner:latest eval-runner
 
 ## 5. 服务端配置与多副本部署
 
-评测功能默认关闭（`skillhub.eval.enabled=false` 且 `skillhub.eval.docker.enabled=false`），升级既有环境时不会在未准备沙箱镜像的机器上意外暴露付费模型调用或触发 `docker` 子进程失败。
+评测元数据 API 与生命周期管理默认启用（`skillhub.eval.enabled=true`，保证 OpenAPI 契约一致可用；亦可显式设为 `false` 完全隐藏端点），而所有外部模型调用与容器执行器均**默认关闭**（`skillhub.eval.llm.mode=disabled`、`skillhub.eval.docker.enabled=false`、`skillhub.eval.allow-recorded-runner=false`），升级既有环境时不会在未准备沙箱镜像的机器上意外暴露付费模型调用或触发 `docker` 子进程失败。
 
 ### 核心环境变量 / 配置项
 
 | 环境变量 | 对应属性 | 默认值 | 说明 |
 |---|---|---|---|
-| `SKILLHUB_EVAL_ENABLED` | `skillhub.eval.enabled` | `false` | 启用评测 API、编排器与生命周期恢复 |
+| `SKILLHUB_EVAL_ENABLED` | `skillhub.eval.enabled` | `true` | 启用评测 API、编排器与生命周期恢复（设为 `false` 时关闭全部评测 Bean 与端点） |
 | `SKILLHUB_EVAL_DEFAULT_RUNTIME` | `skillhub.eval.default-runtime` | `opencode` | 默认运行时（`opencode` 或测试用 `recorded`） |
 | `SKILLHUB_EVAL_ALLOW_RECORDED_RUNNER` | `skillhub.eval.allow-recorded-runner` | `false` | 是否启用离线录制 Runner（仅本地联调/测试开启） |
 | `SKILLHUB_EVAL_DOCKER_ENABLED` | `skillhub.eval.docker.enabled` | `false` | 启用 `DockerOpenCodeEvalRunner`（需本机 Docker 与 `skillhub-eval-runner` 镜像） |
 | `SKILLHUB_EVAL_DOCKER_IMAGE` | `skillhub.eval.docker.image` | `skillhub-eval-runner:latest` | 评测沙箱镜像名 |
 | `SKILLHUB_EVAL_DOCKER_CPU_LIMIT` | `skillhub.eval.docker.cpu-limit` | `1.0` | 单容器 CPU 配额 |
-| `SKILLHUB_EVAL_DOCKER_MEMORY_LIMIT` | `skillhub.eval.docker.memory-limit` | `768m` | 单容器内存上限（自动同步限制 `--memory-swap`） |
+| `SKILLHUB_EVAL_DOCKER_MEMORY_LIMIT` | `skillhub.eval.docker.memory-limit` | `512m` | 单容器内存上限（自动同步限制 `--memory-swap`） |
 | `SKILLHUB_EVAL_DOCKER_PIDS_LIMIT` | `skillhub.eval.docker.pids-limit` | `64` | 单容器最大进程/线程数 |
 | `SKILLHUB_EVAL_LLM_MODE` | `skillhub.eval.llm.mode` | `disabled` | `openai-compatible`（真实模型）、`recorded`（确定性录制响应）或 `disabled` |
 | `SKILLHUB_EVAL_LLM_BASE_URL` | `skillhub.eval.llm.base-url` | `https://openrouter.ai/api/v1` | OpenAI-compatible 接口根地址 |
 | `SKILLHUB_EVAL_LLM_API_KEY` | `skillhub.eval.llm.api-key` | 空 | 宿主机侧持有的模型密钥（绝不进入评测容器） |
 | `SKILLHUB_EVAL_LLM_MODEL` | `skillhub.eval.llm.model` | `deepseek/deepseek-v4.1-flash-1214` | `auto` 生成评测集与容器内 Agent 共用的模型标识 |
 | `SKILLHUB_EVAL_LLM_TIMEOUT_SECONDS` | `skillhub.eval.llm.timeout-seconds` | `180` | 单次 LLM 请求超时秒数（兼顾开启思考模式的推理模型，自动剥离内联 `<think>` 前缀） |
+| `SKILLHUB_EVAL_RECOVERY_GRACE_SECONDS` | `skillhub.eval.recovery.grace-seconds` | `60` | 陈旧任务对账结算前附加在 `timeoutSeconds` 之后的宽限秒数 |
 | `SKILLHUB_EVAL_RECOVERY_STARTUP_RECONCILE_ALL_UNOWNED` | `skillhub.eval.recovery.startup-reconcile-all-unowned` | `false` | 启动时是否立即结算所有非本进程持有的活动任务 |
 
 ### 单实例 vs 多副本（Helm / 滚动升级）注意事项
 
-- **多副本默认安全（`startup-reconcile-all-unowned=false`）**：在多副本或滚动升级场景下，新启动的后端实例只会清理**已超过 `createdAt + timeoutSeconds + staleGraceSeconds`** 的陈旧任务，不会误杀其它健康副本正在执行的评测任务与容器。
+- **多副本默认安全（`startup-reconcile-all-unowned=false`）**：在多副本或滚动升级场景下，新启动的后端实例只会清理**已超过 `createdAt + timeoutSeconds + graceSeconds`** 的陈旧任务，不会误杀其它健康副本正在执行的评测任务与容器。
 - **单实例快速收敛（可选 `startup-reconcile-all-unowned=true`）**：若明确为单节点单进程部署，可将该项设为 `true`，使进程重启后立即将崩溃前遗留的非终态任务收敛为 `FAILED`（若崩溃于 `SCORING` 报告已落库之后，则幂等恢复为 `SUCCEEDED`，绝不重复生成第二份报告）。
 - **权限矩阵**：仅技能负责人（且未处于 `ownerReadOnly`）、所属命名空间的 `OWNER`/`ADMIN` 或平台 `SUPER_ADMIN` 可创建评测集、发起评测任务或取消任务；每次数据集冻结、任务创建与任务取消均写入 `AuditLogService` 审计日志。
 

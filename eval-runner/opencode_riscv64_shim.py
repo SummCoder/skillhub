@@ -57,21 +57,30 @@ def call_chat(base_url: str, api_key: str, model_id: str, messages: list, tools:
 
 
 def execute_tool(cwd: pathlib.Path, name: str, args: dict) -> tuple[str, str]:
+    cwd_real = cwd.resolve()
     if name == "skill":
         skill_name = str(args.get("name", "")).strip()
-        skill_file = (cwd / ".opencode" / "skills" / skill_name / "SKILL.md").resolve()
-        skills_root = (cwd / ".opencode" / "skills").resolve()
-        if not str(skill_file).startswith(str(skills_root)) or not skill_file.is_file():
+        if not skill_name or "/" in skill_name or "\\" in skill_name or skill_name in (".", ".."):
+            return "error", f"Skill '{skill_name}' not found"
+        skills_root = (cwd_real / ".opencode" / "skills").resolve()
+        skill_file = (skills_root / skill_name / "SKILL.md").resolve()
+        if not skill_file.is_relative_to(skills_root) or not skill_file.is_file():
             return "error", f"Skill '{skill_name}' not found"
         return "completed", skill_file.read_text(encoding="utf-8", errors="replace")
     if name == "read":
-        target = (cwd / str(args.get("filePath", ""))).resolve()
-        if not str(target).startswith(str(cwd.resolve())) or not target.is_file():
+        raw_path = str(args.get("filePath", "")).strip()
+        if not raw_path:
+            return "error", "File not found or outside workspace"
+        target = (cwd_real / raw_path).resolve()
+        if not target.is_relative_to(cwd_real) or target == cwd_real or not target.is_file():
             return "error", "File not found or outside workspace"
         return "completed", target.read_text(encoding="utf-8", errors="replace")[:65536]
     if name == "write":
-        target = (cwd / str(args.get("filePath", ""))).resolve()
-        if not str(target).startswith(str(cwd.resolve())):
+        raw_path = str(args.get("filePath", "")).strip()
+        if not raw_path:
+            return "error", "Target path outside workspace"
+        target = (cwd_real / raw_path).resolve()
+        if not target.is_relative_to(cwd_real) or target == cwd_real:
             return "error", "Target path outside workspace"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(str(args.get("content", "")), encoding="utf-8")
@@ -158,6 +167,21 @@ def main() -> int:
                     "type": "object",
                     "properties": {"filePath": {"type": "string"}},
                     "required": ["filePath"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write",
+                "description": "Write a file in workspace",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filePath": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["filePath", "content"],
                 },
             },
         },
